@@ -110,8 +110,40 @@ export default function VideoAnalyzerView({ setIsProcessingParent }) {
     return String(ts);
   };
 
+  // Strict vehicle number format filter toggle (defaults to true)
+  const [filterStrictFormat, setFilterStrictFormat] = useState(true);
+
+  const INDIAN_STATES = [
+    'AN', 'AP', 'AR', 'AS', 'BR', 'CG', 'CH', 'DD', 'DL', 'DN',
+    'GA', 'GJ', 'HP', 'HR', 'JH', 'JK', 'KA', 'KL', 'LA', 'LD',
+    'MH', 'ML', 'MN', 'MP', 'MZ', 'NL', 'OD', 'OR', 'PB', 'PY',
+    'RJ', 'SK', 'TN', 'TR', 'TS', 'UA', 'UK', 'UP', 'WB'
+  ];
+
+  const isValidPlateFormat = (plateStr) => {
+    if (!plateStr || typeof plateStr !== 'string') return false;
+    const clean = plateStr.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    // Standard Indian plates are 8-11 characters (State 2L, RTO 1-2D, Series 1-3L, Number 4D)
+    if (clean.length < 8 || clean.length > 11) return false;
+    // Bharat Series: YY BH #### XX (e.g. 21BH1234AA)
+    if (/^[0-9]{2}BH[0-9]{4}[A-Z]{1,2}$/.test(clean)) return true;
+    // Standard Indian Series: State 2L, RTO 1-2D, Series 1-3L, Number 4D
+    const std = clean.match(/^([A-Z]{2})[0-9]{1,2}[A-Z]{1,3}[0-9]{4}$/);
+    return Boolean(std && INDIAN_STATES.includes(std[1]));
+  };
+
+  // Events displayed after applying strict vehicle format filter
+  const displayedEvents = realEvents
+    ? realEvents.filter((evt) => {
+        if (!filterStrictFormat) return true;
+        return isValidPlateFormat(evt.plate_number);
+      })
+    : null;
+
+  const rejectedCount = realEvents ? realEvents.length - (displayedEvents ? displayedEvents.length : 0) : 0;
+
   // Filter low confidence events (<85% or <0.85) for operator review section
-  const reviewCandidates = (realEvents || []).filter((evt) => {
+  const reviewCandidates = (displayedEvents || []).filter((evt) => {
     const confVal = typeof evt.confidence === 'number' ? evt.confidence : parseFloat(evt.confidence || '1');
     const pct = confVal <= 1 ? confVal * 100 : confVal;
     return pct < 85;
@@ -204,9 +236,11 @@ export default function VideoAnalyzerView({ setIsProcessingParent }) {
           </div>
           <div className="flex items-baseline gap-space-xs mt-space-sm font-mono">
             <span className="text-headline-lg font-headline-lg text-on-surface font-bold">
-              {realEvents ? realEvents.length : 47}
+              {displayedEvents ? displayedEvents.length : 47}
             </span>
-            <span className="text-label-sm text-primary-fixed flex items-center">↑ Real Data</span>
+            <span className="text-label-sm text-primary-fixed flex items-center">
+              {filterStrictFormat ? '↑ Verified Plates' : '↑ Real Data'}
+            </span>
           </div>
         </div>
 
@@ -218,7 +252,7 @@ export default function VideoAnalyzerView({ setIsProcessingParent }) {
           </div>
           <div className="flex items-baseline gap-space-xs mt-space-sm font-mono">
             <span className="text-headline-lg font-headline-lg text-on-surface font-bold">
-              {realEvents ? new Set(realEvents.map((e) => e.plate_number)).size : 43}
+              {displayedEvents ? new Set(displayedEvents.map((e) => e.plate_number)).size : 43}
             </span>
           </div>
         </div>
@@ -241,10 +275,10 @@ export default function VideoAnalyzerView({ setIsProcessingParent }) {
           <span className="text-label-sm font-label-sm text-outline uppercase tracking-wider font-mono">Avg OCR Conf</span>
           <div className="flex items-baseline gap-space-xs mt-space-sm font-mono">
             <span className="text-headline-lg font-headline-lg text-on-surface font-bold">
-              {realEvents && realEvents.length > 0
+              {displayedEvents && displayedEvents.length > 0
                 ? (
-                    (realEvents.reduce((acc, curr) => acc + (curr.confidence || 0), 0) / realEvents.length) *
-                    (realEvents[0].confidence <= 1 ? 100 : 1)
+                    (displayedEvents.reduce((acc, curr) => acc + (curr.confidence || 0), 0) / displayedEvents.length) *
+                    (displayedEvents[0].confidence <= 1 ? 100 : 1)
                   ).toFixed(1) + '%'
                 : '94.2%'}
             </span>
@@ -405,12 +439,37 @@ export default function VideoAnalyzerView({ setIsProcessingParent }) {
       <div className="bg-surface-container-low rounded-xl p-space-lg flex flex-col gap-space-md shadow-xl border border-outline-variant/20">
         <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-space-md">
           <div>
-            <h3 className="text-headline-md font-headline-md text-on-surface font-bold">
-              Detected Vehicles {realEvents ? `(${realEvents.length} Returned Events)` : '(Sample Entries)'}
+            <h3 className="text-headline-md font-headline-md text-on-surface font-bold flex items-center gap-2">
+              <span>Detected Vehicles</span>
+              <span className="text-xs px-2.5 py-0.5 rounded-full bg-primary-container/20 text-primary font-mono font-bold">
+                {displayedEvents ? `${displayedEvents.length} Verified Vehicles` : 'Sample Entries'}
+              </span>
             </h3>
             <p className="text-body-sm text-outline font-mono">
-              Displaying plate_text, confidence, camera_id, first_seen, matched_format
+              Filtered against official Indian vehicle registration standards (State Code, RTO & Bharat Series)
             </p>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setFilterStrictFormat(!filterStrictFormat)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold flex items-center gap-1.5 border transition-all ${
+                filterStrictFormat
+                  ? 'bg-primary-container/20 border-primary-container text-primary shadow-sm'
+                  : 'bg-surface-container border-outline-variant text-outline hover:text-on-surface'
+              }`}
+              title="Toggle to filter out non-matching detections"
+            >
+              <span className="material-symbols-outlined text-[16px]">
+                {filterStrictFormat ? 'verified' : 'filter_alt'}
+              </span>
+              <span>{filterStrictFormat ? 'Strict Format: ON' : 'Strict Format: OFF'}</span>
+              {rejectedCount > 0 && (
+                <span className="ml-1 px-1.5 py-0.5 rounded bg-error/20 text-error text-[10px]">
+                  {rejectedCount} filtered
+                </span>
+              )}
+            </button>
           </div>
         </div>
 
@@ -429,8 +488,8 @@ export default function VideoAnalyzerView({ setIsProcessingParent }) {
               </tr>
             </thead>
             <tbody className="divide-y divide-surface-container-high text-body-sm font-mono">
-              {realEvents && realEvents.length > 0 ? (
-                realEvents.map((evt, idx) => {
+              {displayedEvents && displayedEvents.length > 0 ? (
+                displayedEvents.map((evt, idx) => {
                   const confVal = typeof evt.confidence === 'number' ? evt.confidence : parseFloat(evt.confidence || '0');
                   const confPct = confVal <= 1 ? (confVal * 100).toFixed(1) : confVal.toFixed(1);
                   const isSelected = selectedEvent?._id === evt._id || selectedEvent?.plate_number === evt.plate_number;

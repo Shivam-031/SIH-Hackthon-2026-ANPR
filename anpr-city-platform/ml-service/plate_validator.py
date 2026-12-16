@@ -177,9 +177,10 @@ def normalize_plate(raw_text: str):
                     series_chars.append(fc)
         series = "".join(series_chars)
 
-        if rto and num:
-            rebuilt = f"{best_state}{rto}{series}{num}"
-            pattern = r'^[A-Z]{2}[0-9]{1,2}[A-Z]{0,3}[0-9]{1,4}$'
+        if rto and series and num:
+            padded_num = num.zfill(4) if len(num) <= 4 else num
+            rebuilt = f"{best_state}{rto}{series}{padded_num}"
+            pattern = r'^[A-Z]{2}[0-9]{1,2}[A-Z]{1,3}[0-9]{4}$'
             is_valid = bool(re.match(pattern, rebuilt)) and (best_state in INDIAN_STATES)
             return rebuilt, True, is_valid
 

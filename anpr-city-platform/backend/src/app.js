@@ -11,6 +11,7 @@ const Camera = require('./models/Camera');
 const DetectionEvent = require('./models/DetectionEvent');
 const BlacklistEntry = require('./models/BlacklistEntry');
 const Alert = require('./models/Alert');
+const { normalizeAndValidatePlate, isValidVehiclePlate } = require('./utils/plateValidator');
 
 const app = express();
 
@@ -124,16 +125,41 @@ app.post('/api/videos/process', upload.single('video'), async (req, res) => {
     console.log(`[Backend] ML processing completed successfully in ${elapsedSeconds}s!`);
 
     const mlData = mlResponse.data;
-    const eventsToSave = (mlData.events || []).map((evt) => ({
-      plate_number: evt.plate_text,
-      vehicle_type: evt.vehicle_type || 'unknown',
-      vehicle_color: evt.vehicle_color || 'unknown',
-      color_confidence: typeof evt.color_confidence === 'number' ? evt.color_confidence : 0,
-      camera_id: evt.camera_id || cameraId,
-      timestamp: parseTimestampToDate(evt.first_seen_timestamp),
-      confidence: typeof evt.confidence === 'number' ? evt.confidence : parseFloat(evt.confidence),
-      matched_format: Boolean(evt.matched_format),
-    }));
+    const rawEvents = mlData.events || [];
+    console.log(`[Backend] Received ${rawEvents.length} raw detection event(s) from ML cloud service.`);
+
+    const eventsToSave = [];
+    let filteredCount = 0;
+
+    for (const evt of rawEvents) {
+      const plateCandidate = evt.plate_text || evt.plate_number || evt.license_plate || '';
+      const validation = normalizeAndValidatePlate(plateCandidate);
+
+      // Enforce strict Indian vehicle registration standard & Bharat series
+      // Detections without series letters (e.g. TN 85 588) or incomplete digits are rejected
+      const isFormatMatched = validation.isValid;
+
+      if (!isFormatMatched) {
+        console.log(`[Backend Filter] Discarded non-vehicle detection: "${plateCandidate}" (Cleaned: "${validation.cleaned}")`);
+        filteredCount++;
+        continue;
+      }
+
+      const finalPlate = validation.formatted || validation.normalized || plateCandidate.toUpperCase().trim();
+
+      eventsToSave.push({
+        plate_number: finalPlate,
+        vehicle_type: evt.vehicle_type || 'unknown',
+        vehicle_color: evt.vehicle_color || 'unknown',
+        color_confidence: typeof evt.color_confidence === 'number' ? evt.color_confidence : 0,
+        camera_id: evt.camera_id || cameraId,
+        timestamp: parseTimestampToDate(evt.first_seen_timestamp),
+        confidence: typeof evt.confidence === 'number' ? evt.confidence : parseFloat(evt.confidence || '0'),
+        matched_format: true,
+      });
+    }
+
+    console.log(`[Backend Filter] Retained ${eventsToSave.length} valid vehicle plate(s). Filtered out ${filteredCount} non-vehicle artifact(s).`);
 
     let savedEvents = [];
     if (eventsToSave.length > 0) {
@@ -165,18 +191,30 @@ app.post('/api/videos/process', upload.single('video'), async (req, res) => {
       const io = req.app.get('io');
       for (const event of savedEvents) {
         try {
+          const cleanPlate = (event.plate_number || '').replace(/[^A-Z0-9]/gi, '');
           let blacklistMatch = null;
+
           if (mongoose.connection.readyState === 1) {
-            blacklistMatch = await BlacklistEntry.findOne({ plate_number: event.plate_number });
+            blacklistMatch = await BlacklistEntry.findOne({
+              $or: [
+                { plate_number: event.plate_number },
+                { plate_number: new RegExp(`^${cleanPlate.split('').join('\\s*')}$`, 'i') }
+              ]
+            });
           } else {
-            blacklistMatch = memoryStore.blacklist.find(b => b.plate_number === event.plate_number);
+            blacklistMatch = memoryStore.blacklist.find((b) => {
+              const cleanB = (b.plate_number || '').replace(/[^A-Z0-9]/gi, '');
+              return cleanB === cleanPlate;
+            });
           }
 
           if (blacklistMatch) {
             const alertData = {
               _id: 'alert_' + Date.now(),
               event_id: event._id,
+              plate_number: event.plate_number,
               type: 'blacklist_match',
+              reason: blacklistMatch.reason || 'Watchlist Vehicle Detected',
               acknowledged: false,
               createdAt: new Date()
             };
@@ -340,19 +378,30 @@ app.get('/api/events', async (req, res) => {
     const { plate } = req.query;
     const filter = {};
     if (plate) {
-      filter.plate_number = plate;
+      const cleanPlate = plate.replace(/[^A-Z0-9]/gi, '');
+      if (cleanPlate) {
+        filter.plate_number = { $regex: cleanPlate.split('').join('\\s*'), $options: 'i' };
+      } else {
+        filter.plate_number = plate;
+      }
     }
 
     const events = await DetectionEvent.find(filter).sort({ timestamp: 1 });
-    return res.status(200).json(events);
+    // Filter to ensure only valid vehicle format events are returned (cleans up any legacy non-vehicle records)
+    const validEvents = events.filter((e) => isValidVehiclePlate(e.plate_number));
+    return res.status(200).json(validEvents);
   } catch (error) {
     console.warn('DB Query failed, serving memoryStore events:', error.message);
     const { plate } = req.query;
     let filtered = memoryStore.events;
     if (plate) {
-      filtered = memoryStore.events.filter((e) => e.plate_number.toLowerCase().includes(plate.toLowerCase()));
+      const cleanQuery = plate.replace(/[^A-Z0-9]/gi, '').toLowerCase();
+      filtered = memoryStore.events.filter((e) =>
+        (e.plate_number || '').replace(/[^A-Z0-9]/gi, '').toLowerCase().includes(cleanQuery)
+      );
     }
-    return res.status(200).json(filtered);
+    const validFiltered = filtered.filter((e) => isValidVehiclePlate(e.plate_number));
+    return res.status(200).json(validFiltered);
   }
 });
 

@@ -1,6 +1,22 @@
 import React, { useState, useEffect } from 'react';
 import { getDetectionEvents } from '../services/api';
 
+const INDIAN_STATES = [
+  'AN', 'AP', 'AR', 'AS', 'BR', 'CG', 'CH', 'DD', 'DL', 'DN',
+  'GA', 'GJ', 'HP', 'HR', 'JH', 'JK', 'KA', 'KL', 'LA', 'LD',
+  'MH', 'ML', 'MN', 'MP', 'MZ', 'NL', 'OD', 'OR', 'PB', 'PY',
+  'RJ', 'SK', 'TN', 'TR', 'TS', 'UA', 'UK', 'UP', 'WB'
+];
+
+const isValidPlate = (plateStr) => {
+  if (!plateStr) return false;
+  const clean = plateStr.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (clean.length < 8 || clean.length > 11) return false;
+  if (/^[0-9]{2}BH[0-9]{4}[A-Z]{1,2}$/.test(clean)) return true;
+  const std = clean.match(/^([A-Z]{2})[0-9]{1,2}[A-Z]{1,3}[0-9]{4}$/);
+  return Boolean(std && INDIAN_STATES.includes(std[1]));
+};
+
 export default function TrajectorySearchView({ initialPlateQuery }) {
   const [searchPlate, setSearchPlate] = useState(initialPlateQuery || '');
   const [events, setEvents] = useState([]);
@@ -25,9 +41,10 @@ export default function TrajectorySearchView({ initialPlateQuery }) {
     try {
       // GET /api/events?plate=PLATE_NUMBER
       const data = await getDetectionEvents(plateQuery.trim());
-      // Sort chronologically
-      data.sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
-      setEvents(data);
+      // Filter out non-matching vehicle numbers and sort chronologically
+      const validData = (data || []).filter((item) => isValidPlate(item.plate_number));
+      validData.sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
+      setEvents(validData);
     } catch (err) {
       console.error('Failed to search events trajectory:', err);
       setError(err.message || 'Failed to search events');
